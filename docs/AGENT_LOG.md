@@ -19,3 +19,10 @@
   - `node_modules` is not installed in this fresh worktree, so `typecheck`/`test`/`build` were not executed here.
 - **Next steps**:
   - Review and merge `chore/unify-agent-docs` when ready; optionally align `.node-version`, `.nvmrc`, `docs/architecture.md`, and `docs/visual-design.md` in a separate follow-up.
+
+## 2026-11-30 — Supervisor review corrections
+- **Agent used:** Claude Opus 5.5 (Supervisor)
+- **Summary of changes:**
+  - Owner accepted the two existing Pages Functions; restored the rule against adding new ones without an explicit task.
+- **Gotchas/Decisions:** Applied after owner review; documentation only.
+- **Next steps:** Review and merge `chore/unify-agent-docs`.

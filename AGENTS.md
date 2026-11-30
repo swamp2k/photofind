@@ -23,6 +23,7 @@ Do not introduce opportunistically:
 
 - server-side photo uploads, photo storage, or mandatory accounts/login;
 - Cloudflare D1, R2, KV, or stateful backend databases;
+- new Workers, Pages Functions, or other backends (only `functions/api/holidays.js` and `functions/api/hf-models/[[path]].js` are accepted; adding another requires an explicit task);
 - automatic destructive rejection/deletion;
 - demographic, emotion, attractiveness, or automatic real-world identity inference;
 - multiuser/shared review or sync architecture before explicitly scoped;
