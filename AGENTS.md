@@ -1,265 +1,140 @@
 # AGENTS.md — PhotoFind Lite
 
-This file defines how Codex and delegated agents must work in this repository.
+Single source of truth for AI agents and contributors working in this repository.
 
-## 1. Product direction
+## 1. Product direction & scope
 
-PhotoFind Lite is a centrally hosted, browser-native photo finder and curation tool.
-
-The application is downloaded from the web, but core photo work happens locally in the user's browser against folders the user explicitly selects.
+PhotoFind Lite is a centrally hosted, browser-native photo finder and curator. The application is served statically from Cloudflare Pages, while photo files, indexing, analysis, and review decisions remain local in the user's browser against folders the user explicitly selects.
 
 Core principles:
 
-- Do not upload original photos merely to scan, browse, analyse, score, identify people, group events, or curate them.
-- Keep the working index, review decisions, derived metadata, face observations/embeddings, people labels, events, and analysis local by default.
-- Treat source media as irreplaceable and read-only during indexing/analysis.
-- Google Takeout metadata should be merged logically into the local index before considering physical metadata writes.
-- Surface unsupported files, ambiguous metadata, and failures in Diagnostics.
-- Keep technical quality separate from emotional or historical importance.
-- Face clusters and events are assistive suggestions; they never justify irreversible destructive decisions.
-- The hosted application must remain useful without accounts, profiles, a backend database, or a home server.
-- The primary UI is a calm family-photo curator, not an operations console or enterprise asset manager.
+- Never upload original photos to scan, browse, analyse, score, cluster faces, group events, or curate.
+- Keep the working index, review decisions, derived metadata, face observations/embeddings, people labels, event overrides, and analysis local in the browser.
+- Treat source media as irreplaceable and read-only during indexing and analysis.
+- Merge Google Takeout JSON/XMP sidecars logically in the local index; never rewrite originals.
+- Keep technical quality separate from emotional or historical importance. A blurry but unique family photo must not be discarded because it loses a technical comparison.
+- Face clusters, product-photo suggestions, and events are assistive and reversible; never use them for automatic destructive rejection or deletion.
+- Keep the hosted app useful without accounts, login, a backend database, or a home server.
+- Keep the primary UI a calm, photo-first family curator rather than an operations console (see `docs/visual-design.md`).
 
-The previous Electron/server/container implementation is frozen on `archive/container-milestone-1`. Do not preserve its architecture at the expense of the browser-native product.
+### Non-goals unless explicitly requested
 
-## 2. Active architecture
+Do not introduce opportunistically:
 
-The active application is:
+- server-side photo uploads, photo storage, or mandatory accounts/login;
+- Cloudflare D1, R2, KV, or stateful backend databases;
+- automatic destructive rejection/deletion;
+- demographic, emotion, attractiveness, or automatic real-world identity inference;
+- multiuser/shared review or sync architecture before explicitly scoped;
+- Electron, Node filesystem APIs, or Docker dependencies in the browser runtime;
+- generative AI as a prerequisite for basic sorting, or unrequested roadmap features.
+
+## 2. Active architecture & repository layout
 
 ```text
-Cloudflare Pages
-  static HTML/CSS/JS/WASM/models
+Cloudflare Pages (static dist/ + stateless /api/* Pages Functions)
+  ├── Static React 18 / TypeScript / Vite app (src/renderer/)
+  ├── Bundled local assets: dist/models/ (Human) & dist/onnx-wasm/ (ORT WASM)
+  └── Stateless Pages Functions (functions/api/holidays.js, functions/api/hf-models/[[path]].js)
             |
             v
-Browser-native React application
-  File System Access API
-  IndexedDB local index
-  OPFS/cache later where appropriate
-  Web Workers for expensive processing
-  opt-in same-origin face models
+Desktop browser (capability-based: showDirectoryPicker or webkitdirectory fallback)
+  ├── IndexedDB: `photofind-lite` (v4) & `photofind-thumbnails` (v1)
+  ├── localStorage: batch queue (`photofind-batch-jobs`) & review settings
+  ├── Web Workers: `quality.worker.ts`, `similarity.worker.ts`
+  └── Opt-in local ML: `@vladmandic/human` (People) & `@huggingface/transformers` (Product photos)
             |
             v
-Local user-selected photo folders
+Local user-selected photo folders (read-only)
 ```
 
-The primary target is a desktop Chromium-based browser exposing the required local-folder capabilities. Support is capability-based, not tied to Chrome branding. Fallback directory selection may be offered where persistent handles are unavailable.
+Key active files and directories:
 
-Cloudflare Pages hosts application/model assets only. Do not add Workers, Pages Functions, D1, R2, or another backend unless a later task explicitly requires it.
+- `src/renderer/src/lite/` — Active browser-native application (`LiteApp.tsx`, `libraryDb.ts`, `thumbnailDb.ts`, `scanner.ts`, `fileAccess.ts`, `peopleAnalysis.ts`, `productPhotoAnalysis.ts`, `qualityAnalysis.ts`, `similarityAnalysis.ts`, `exporter.ts`, workers, and `*.test.ts`).
+- `src/renderer/src/App.tsx`, `src/renderer/src/main.tsx`, `src/renderer/src/*.css`, `src/renderer/src/theme.css` — Root entry, providers, and semantic theme/layout styles.
+- `src/renderer/public/_headers` — Cloudflare Pages CSP (`script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self' blob:`, `connect-src 'self' https://tile.openstreetmap.org`, `img-src 'self' blob: data: https://tile.openstreetmap.org`) and `Document-Isolation-Policy: isolate-and-credentialless`.
+- `functions/api/` — Two stateless Cloudflare Pages Functions:
+  - `holidays.js` — Same-origin `/api/holidays` proxy to `date.nager.at` (avoids browser CORS issues in `KnownDatesDialog.tsx`).
+  - `hf-models/[[path]].js` — Same-origin `/api/hf-models/` proxy to Hugging Face for `Xenova/siglip-base-patch16-224` (`main` revision) in production.
+  - Note: There is no `wrangler.toml`/`wrangler.jsonc`; Pages deploys via Git integration (`npm run build` -> `dist/`, root `/`, production branch `main`).
+- `vite.web.config.ts`, `tsconfig.web.json`, `vitest.lite.config.ts` — Active Vite, TypeScript, and Vitest configs. Vite copies only the required Human face models (`blazeface.{json,bin}`, `faceres.{json,bin}`) into `dist/models/` and ONNX WASM files into `dist/onnx-wasm/`.
+- `docs/` — `product.md`, `architecture.md`, `roadmap.md`, `visual-design.md`, `deployment/cloudflare-pages.md`, `handovers/`, and `AGENT_LOG.md`.
 
-## 3. Authority and scope
+### Legacy code (frozen)
 
-For each task, follow instructions in this order:
+The earlier Electron / HTTP-server / SQLite / Docker implementation is frozen on branch `archive/container-milestone-1`. Legacy files still in the tree (`electron.vite.config.ts`, `tsconfig.node.json`, `src/application/`, `src/main/`, `src/preload/`, `src/persistence/`, `src/server/`, `src/services/`, `src/shared/`, `src/test/`, `src/renderer/src/components/`, `src/renderer/src/client.ts`) are excluded from `tsconfig.web.json`, `vite.web.config.ts`, and `vitest.lite.config.ts`. Do not edit them for Lite tasks or let them constrain browser-native work.
+
+## 3. Authority & workflow
+
+Follow instructions in this order:
 
 1. The user's current request.
-2. The active milestone/handover, when present.
+2. The active milestone/handover in `docs/handovers/`, when present.
 3. This `AGENTS.md`.
 4. `docs/product.md`, `docs/architecture.md`, `docs/roadmap.md`, and `docs/visual-design.md`.
 5. `README.md` and existing code conventions.
 
-`docs/visual-design.md` is the visual and interaction contract. UI work must follow it unless the task explicitly revises that contract first.
+`docs/visual-design.md` is the visual and interaction contract unless a task explicitly updates it first. If a requirement conflicts with the local-first privacy model or materially changes product direction, stop and report the conflict before proceeding.
 
-Do not silently implement later-roadmap features because they appear useful.
+### Session & delegation rules
 
-When a requirement conflicts with the local-first privacy model or would materially change product direction, stop and report the decision needed to the supervisor.
+- On session start, read `AGENTS.md` and `docs/AGENT_LOG.md` (if present) before exploring.
+- Before finishing or handing off substantial work, append a concise entry to `docs/AGENT_LOG.md` (date, agent/role, summary of changes, gotchas/decisions, next steps) and update `AGENTS.md` if commands, bindings, or structure changed.
+- When delegating: give workers a bounded scope, require reading affected files before editing, avoid unrelated refactors, and require tests + validation for changed logic.
+- Parallel writers must own disjoint files; never assign two writers to the same file concurrently.
+- Always inspect actual diffs and command output yourself—never treat a subagent summary as proof, and never claim a model, profile, or check ran unless verified.
 
-## 4. Supervisor and worker workflow
+## 4. Browser, media safety & privacy
 
-The primary agent acts as supervisor, normally GPT-5.6 Sol with high reasoning effort when that routing is configured.
+- Request `read` permission on source folders unless an explicit export task requests writable destination access (`pickExportDirectory`).
+- Treat File System Access permission loss and `webkitdirectory` reconnect mode as normal, never as a deleted library.
+- Forgetting a library removes PhotoFind browser data (`photofind-lite`, `photofind-thumbnails` entries) only—never source media.
+- Validate sidecar, EXIF, and HEIC parsing defensively (`heic-to` / `heic-to/next` in workers); malformed metadata must surface in Diagnostics rather than aborting the library silently.
+- Release generated object URLs and `ImageBitmap` instances when no longer needed.
+- Keep heavy parsing, hashing, similarity, quality, and ML off the UI thread (Web Workers or yielding incremental loops with abort/resume support and `globalProcesses` progress).
+- Metadata-normalised export (`exporter.ts`, `exportMetadata.ts`) may write only to newly exported copies, must never overwrite existing destination files, must preserve originals, and must report whether metadata was embedded or written as an XMP sidecar.
+- Represent browser security honestly: show/copy relative paths and filter to exact parent folders; never invent absolute paths or pretend to open OS file managers.
+- Document external network boundaries honestly: OpenStreetMap tiles (`GeoMap.tsx`) expose the viewed map region; `/api/holidays` fetches public holiday calendars; `/api/hf-models/` (or Hugging Face directly in `vite` dev) downloads the opt-in semantic product-photo model weights.
+- Tests must use synthetic/mock handles or disposable fixtures, never real personal photo folders.
 
-The supervisor owns:
+## 5. People, smart categories & domain rules
 
-- understanding the requested slice;
-- repository orientation and architecture decisions;
-- breaking work into bounded tasks;
-- deciding what can safely run in parallel;
-- delegating implementation;
-- inspecting returned diffs and relevant files;
-- integration fixes;
-- final validation and acceptance;
-- reporting risks and unverified areas.
+- **People (`peopleAnalysis.ts`, `people.ts`)**: Explicit opt-in only. Uses same-origin `@vladmandic/human` models (`blazeface` + `faceres`). Store only normalized face boxes, embeddings, assignments, labels, and versioned status—never persistent face-crop files, and never infer age, gender, race, emotion, or real-world names. Support rename, merge, split, ignore/restore, confirm, and exclude; preserve user labels on reanalysis only when matching confidence is sufficient; never log embeddings or expose them in Diagnostics.
+- **Product photos (`productPhotoAnalysis.ts`, `smartCategories.ts`)**: Explicit opt-in via `@huggingface/transformers` (`Xenova/siglip-base-patch16-224`, `q8` on ONNX WASM) combined with local heuristics and manual overrides.
+- **Review states & shortcuts**: Canonical states are `unreviewed`, `keep`, `maybe`, `reject` (`K`, `M`, `R`, `U`, `←`/`→`, `Z`, `Esc`). Keep context, similarity, technical quality, people, events, and review decisions as distinct signals.
+- **Events (`events.ts`, `eventOverrides.ts`)**: Deterministic derived views (plus local `eventOverrides` / `globalKnownDates` user edits); never reorganize source folders or mutate review decisions.
+- **Navigation & UI**: Primary navigation in `LiteApp.tsx` covers `Library`, `Starred`, `Events`, `Map`, `AI filters` (`People` and `Product photos`), `Duplicates`, `Quality`, `Batch jobs`, `Review`, `Compare`, and `Selection`. Use progressive disclosure for filters, provenance, and Diagnostics; avoid KPI card clutter, decorative non-functional controls, or literal colour sprawl (use semantic CSS variables in `src/renderer/src/theme.css`). Preserve keyboard access, visible focus, mobile usability to 320px, and `prefers-reduced-motion`.
+- **Diagnostics**: Unsupported files, unreadable files, ambiguous sidecars, preview/HEIC errors, analysis/model failures, and export failures must remain visible with actionable context. Never swallow errors into success-shaped results.
 
-For non-trivial implementation, delegate scoped work to `luna_worker`, normally GPT-5.6 Luna with medium reasoning effort when configured.
+## 6. Engineering conventions
 
-Workers must:
+- Prefer explicit, straightforward TypeScript; keep pure matching/scoring/clustering/event/filter/export logic in `src/renderer/src/lite/*.ts` so it stays unit-testable in Node.
+- Keep IndexedDB persistence behind `libraryDb.ts` and `thumbnailDb.ts`; plan schema upgrades deliberately without casually wiping user indexes.
+- Keep large optional dependencies dynamically imported so they stay off the initial interaction path (`@vladmandic/human`, `@huggingface/transformers`).
+- Copy only required model/WASM assets in `vite.web.config.ts`; never duplicate third-party model weights into Git.
+- Avoid unnecessary dependencies, broad version bumps, mass formatting, Node `fs` APIs in browser runtime code, or Cloudflare-specific runtime APIs inside core `lite/` domain logic.
 
-- work only on the delegated scope;
-- read affected files before editing;
-- avoid unrelated cleanup/refactors;
-- add/update tests for changed logic;
-- run relevant validation;
-- report changed files, validation, assumptions, and remaining risks;
-- never broaden scope just to make the implementation more elegant.
+## 7. Environment, commands & validation
 
-The supervisor must inspect actual changes. A worker summary is not proof of correctness.
-
-### Delegation rules
-
-- Normally use one writing worker at a time.
-- Up to three concurrent agents may be used only for genuinely independent work.
-- Parallel read-only exploration is encouraged.
-- Parallel writers must own disjoint files/responsibilities.
-- Never assign multiple writers to the same file concurrently.
-- Use `explorer` for focused read-only investigation when available.
-- Use `luna_worker` for scoped production implementation.
-- Do not delegate the final architectural decision or final acceptance review.
-- After two failed attempts on the same issue, reassess instead of looping.
-- Never claim a model/profile was used unless routing was actually verified.
-
-## 5. Required task flow
-
-For feature/milestone work:
-
-1. Read this file and the relevant product/roadmap/design material.
-2. Inspect repository state and preserve unrelated work.
-3. State the bounded implementation goal.
-4. Identify browser/privacy/data-safety risks.
-5. Delegate bounded implementation where appropriate.
-6. Review actual changes against the requested outcome.
-7. Run typecheck, tests, and production build.
-8. Perform a focused browser acceptance check when UI/file access/ML changed.
-9. Report exactly what is complete and what remains unverified.
-
-## 6. Browser and media safety
-
-PhotoFind works with irreplaceable personal media.
-
-- Directory access should request `read` mode unless an explicit export task requires otherwise.
-- Indexing, metadata parsing, hashing, similarity, quality, face analysis and event grouping must not modify source files.
-- Forgetting a library must remove PhotoFind browser data only, never source media.
-- Never upload photo bytes, GPS, extracted metadata, hashes, visual fingerprints, face embeddings, people labels, events or review decisions without an explicit product requirement and user-visible opt-in.
-- Avoid hidden network dependencies in media analysis. Static same-origin model assets are permitted only for an explicit local feature.
-- External map tiles are allowed when explicitly part of map UI, but document that the viewed geographic region can be visible to the tile provider.
-- Treat File System Access permission loss/re-prompting as normal; do not interpret it as a missing/deleted library.
-- Validate archive/sidecar parsing defensively; malformed metadata must not abort the whole library silently.
-- Generated object URLs and image bitmaps must be released when no longer used.
-- Large processing must move off the UI thread as soon as it becomes expensive enough to affect interaction. Until then, yield visibly and preserve resumable/reusable analysis state.
-- Metadata-normalised export may write only to newly exported copies. It must preserve originals, preserve existing destination files, and report whether metadata was embedded or written as a sidecar.
-- Browser security limitations must be represented honestly: PhotoFind can show/copy paths relative to the selected root and filter to a source folder, but must not claim an unavailable absolute path or pretend to open Explorer/Finder.
-
-Tests must use synthetic/mock handles or disposable fixtures, never real personal photo folders.
-
-## 7. People and biometric rules
-
-Face information is especially sensitive.
-
-- People analysis must be explicit and opt-in.
-- Face detector/descriptor models must be same-origin assets; do not send photos to a model API.
-- Store the minimum useful local data: normalized face boxes, embeddings, assignments, labels and analysis status.
-- Do not create persistent face-crop image files unless a later design explicitly requires them.
-- Do not enable or infer age, gender, race, ethnicity, emotion, health, attractiveness or other demographic/sensitive traits.
-- Do not identify a person automatically by a real-world name. Names come from the user.
-- Clusters are suggestions and must support correction: rename, merge, split, ignore and restore.
-- Reanalysis should preserve user labels only when matching confidence is sufficient; uncertain identity continuity must not silently relabel faces.
-- Forgetting a library must remove its people records and assignments.
-- Never log embeddings or expose them in ordinary diagnostics.
-
-## 8. Domain rules
-
-Canonical review states remain:
-
-- `unreviewed`
-- `keep`
-- `maybe`
-- `reject`
-
-Keep distinct signals for:
-
-- context (date/time/location/media type/source path);
-- similarity/grouping;
-- technical quality;
-- people/face assignments;
-- events;
-- user review decisions.
-
-A blurry but unique family photo must not be discarded because it loses a technical-quality comparison.
-
-Recommendations should explain useful reasons such as sharper subject, reduced motion blur, improved exposure, higher usable detail, or better face quality. People identity and event membership must remain separate from technical scoring.
-
-Events are derived views. They may use time, place, exact source folder, similarity and user-labelled people as evidence, but must not reorganize folders or rewrite metadata.
-
-## 9. Visual and interaction rules
-
-- Make photos the dominant visual material.
-- Organise navigation around user tasks: Library, Events, Map, People, Groups, Quality, Review, Compare, and Selection.
-- Use progressive disclosure for advanced filters, diagnostics, source paths, and technical measurements.
-- Keep review-state semantics and shortcuts consistent across every mode.
-- Source provenance must be visible in individual-photo inspectors and comparison/group workflows without overwhelming the photo-first hierarchy.
-- Avoid dense dashboard KPI layouts, nested bordered cards, tiny badges, or infrastructure terminology in the primary experience.
-- Preserve keyboard access, visible focus states, mobile usability down to 320 CSS pixels, and reduced-motion support.
-- Do not add decorative controls that are not functional.
-
-See `docs/visual-design.md` for the complete contract.
-
-## 10. Diagnostics
-
-Diagnostics are product behaviour, not developer-only logging.
-
-Unknown file types, unreadable files, ambiguous/missing sidecars, unsupported previews, metadata parse failures, analysis failures, model-load failures and export failures must remain discoverable with actionable context.
-
-Do not catch errors and return success-shaped results. Do not include raw biometric embeddings in diagnostics.
-
-## 11. Engineering conventions
-
-- Prefer clear explicit TypeScript over clever abstractions.
-- Keep pure classification/matching/scoring/clustering/event logic independently testable.
-- Keep browser persistence behind a small storage boundary.
-- Design IndexedDB schema evolution deliberately; do not casually destroy a user's local index.
-- Prefer incremental index updates over rescanning/recomputing everything once metadata/scoring grows expensive.
-- Keep large binary caches out of ordinary index rows; prefer OPFS or browser cache storage when appropriate.
-- Prefer Web Workers for CPU-heavy parsing, hashing, image analysis, and ML.
-- Large optional dependencies must be dynamically imported and excluded from the initial interaction path where practical.
-- Copy only the model files actually required by enabled features.
-- Avoid unnecessary dependencies, especially ones that add backend/native assumptions to the static build.
-- Explain substantial new dependencies in the completion report.
-- Do not introduce Node filesystem APIs into browser runtime code.
-- Do not add Cloudflare-specific runtime APIs to core photo logic.
-- Avoid broad version upgrades and mass formatting during unrelated work.
-- Use semantic CSS variables for visual states instead of scattering literal colours through components.
-
-## 12. Validation
-
-Run the applicable commands after changes:
+- **Runtime**: Node.js `>=22.12 <23` (`package.json` `engines`, `.github/workflows/lite-ci.yml` uses `22.12.0`). `.npmrc` sets `legacy-peer-deps=true` for dependency installation.
+- **Commands**:
 
 ```bash
-npm run typecheck
-npm test
-npm run build
+npm install
+npm run dev         # vite --config vite.web.config.ts
+npm run typecheck   # tsc --noEmit -p tsconfig.web.json
+npm test            # vitest run --config vitest.lite.config.ts
+npm run build       # vite build --config vite.web.config.ts (emits dist/)
 ```
 
 Validation rules:
 
-- Never claim a command passed unless it actually ran successfully.
-- Report skipped validation and the reason.
-- New pure/domain logic requires unit tests.
-- IndexedDB schema/persistence changes require persistence/migration coverage where practical.
-- Folder-access/UI changes require a focused supported-browser manual smoke test.
-- A successful static build does not prove folder permissions, IndexedDB handle persistence, local previews, metadata writing, zoom/pan, face-model loading, clustering quality or responsive layout work.
-- People analysis requires a disposable real-browser test covering model loading, no-photo-upload network inspection, persistence, rename/merge/split/ignore and false-match correction.
-- Event grouping requires a disposable multi-day/location/folder fixture and review-state regression test.
-- Metadata-aware export must be tested with disposable files and the result inspected independently for embedded EXIF/XMP.
-- Cloudflare deployment changes should verify the `dist/` artifact and, when access is available, a Pages preview deployment.
+- Run `npm run typecheck`, `npm test`, and `npm run build` after code changes; never claim a command passed unless it actually ran and passed after the final edit. Report skipped checks and why.
+- Add/update unit tests (`src/renderer/src/lite/*.test.ts`) for new or changed domain logic, and persistence/migration tests for IndexedDB changes.
+- A static build does not prove browser permissions, IndexedDB handle persistence, HEIC decoding, workers, WebGL/WASM model loading, clustering quality, export metadata writing, or responsive layout. When UI, file access, ML, or Cloudflare Pages config/functions change, perform and report a focused real-browser / `dist/` / preview verification (using disposable fixtures) or explicitly mark what remains unverified.
 
-## 13. Git and repository hygiene
+## 8. Git & repository hygiene
 
-- Preserve unrelated work.
-- Keep changes bounded to the active task.
-- Do not rewrite shared history destructively.
-- Do not commit local indexes, caches, photo fixtures, exported user media, or generated model files outside the build output.
-- Static third-party model assets may be copied into `dist/` during build but must not be duplicated into source control.
-- The archived container branch is a historical fallback, not a target for routine changes.
-
-## 14. Non-goals unless explicitly requested
-
-Do not introduce these opportunistically:
-
-- server-side photo uploads/storage;
-- mandatory accounts or login;
-- Cloudflare D1/R2/Workers for the core local workflow;
-- automatic destructive rejection/deletion;
-- demographic or emotion inference;
-- automatic real-world identity naming;
-- multiuser/shared review;
-- Electron or Docker dependencies on the active static app;
-- generative AI as a prerequisite for basic sorting;
-- natural-language search before its roadmap slice;
-- sync architecture before the local product proves useful.
+- Preserve unrelated work and keep changes bounded to the active task.
+- Never commit local indexes, caches, personal photo fixtures, exported user media, `node_modules/`, or `dist/` build/model artifacts.
+- Do not rewrite shared history destructively, and do not merge to `main` or push unless explicitly instructed.
